@@ -15,6 +15,7 @@ jobs:
           - {os: windows-11-arm, mode: original}
           - {os: windows-11-arm, mode: sidecar}
           - {os: windows-11-arm, mode: sdk}
+          - {os: windows-11-arm, mode: candidate}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -42,6 +43,31 @@ jobs:
         with:
           go-version-file: motty/go.mod
           cache: false
+      - name: Read candidate revision
+        if: matrix.mode == 'candidate'
+        id: candidate
+        run: |
+          $sha = (Get-Content -Raw fixture/qa/motty-2659/product.ref).Trim()
+          if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected a full product commit SHA.' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        if: matrix.mode == 'candidate'
+        with:
+          ref: ${{ steps.candidate.outputs.sha }}
+          path: product
+          persist-credentials: false
+          sparse-checkout: internal/selfupdate
+      - name: Apply the exact candidate staging implementation to v0.4.64
+        if: matrix.mode == 'candidate'
+        run: |
+          if ((git -C motty rev-parse HEAD:internal/selfupdate/helper.go) -cne '0602f7dde095cd879e72499c16f7b6aba48b6113') { throw 'Unexpected original staging code.' }
+          git -C product rev-parse HEAD
+          foreach ($name in 'helper.go','helper.exe.manifest') {
+            git -C product rev-parse "HEAD:internal/selfupdate/$name"
+            if ($LASTEXITCODE) { throw "Missing product source: $name" }
+            Copy-Item -LiteralPath "product/internal/selfupdate/$name" -Destination "motty/internal/selfupdate/$name"
+          }
+          Copy-Item motty/internal/selfupdate/helper.exe.manifest fixture/qa/motty-2659/expected.manifest
       - name: Build AMD64 caller of the released Motty update code
         working-directory: motty
         env:

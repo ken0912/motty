@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$ExpectedSid, [Parameter(Mandatory)][string]$ExpectedUser,
-      [Parameter(Mandatory)][ValidateSet('original','sidecar','sdk')][string]$Mode)
+      [Parameter(Mandatory)][ValidateSet('original','sidecar','sdk','candidate')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 $report = Join-Path $PSScriptRoot 'results\report.txt'
 function Record([string]$line) { Add-Content -LiteralPath $report -Value $line -Encoding UTF8 }
@@ -40,6 +40,7 @@ function Installed([string]$expectedVersion) {
 function Check-NewInstall {
     $newSHA = Installed '0.4.69'
     if ($oldSHA -eq $newSHA) { throw 'Installed file contents did not change.' }
+    if ($newSHA -ne '386167440E6D470775CA8F661D8ED198C23F6E9D1BE19D823BD271A62CA7DE4E') { throw 'Unexpected v0.4.69 installed executable.' }
 }
 
 $phase = 'validate identity'
@@ -86,6 +87,7 @@ try {
     $phase = "prepare $Mode comparison"
     $manifest = Join-Path $PSScriptRoot 'asInvoker.manifest'
     $candidateSHA = $oldSHA
+    if (Test-Path -LiteralPath (Split-Path -Parent $helper)) { throw 'Unexpected pre-existing helper directory.' }
     if ($Mode -eq 'sidecar') {
         [IO.Directory]::CreateDirectory((Split-Path -Parent $helper)) | Out-Null
         Copy-Item -LiteralPath $manifest -Destination "$helper.manifest"
@@ -138,6 +140,15 @@ try {
     if ($rest) { Record $rest }
     if ((Get-FileHash -LiteralPath $helper).Hash -ne $candidateSHA) { throw 'Staged helper differs from the installed binary.' }
     Record "helper=$helper sha256=$candidateSHA launcherExit=$launcherExit"
+    if ($Mode -eq 'candidate') {
+        $expected = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'expected.manifest')).Hash
+        $generated = (Get-FileHash -LiteralPath "$helper.manifest").Hash
+        if ($generated -ne $expected) { throw 'Product did not stage the exact manifest from its own commit.' }
+        $level = ([xml](Get-Content -LiteralPath "$helper.manifest" -Raw)).SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+        if (!$level -or $level.level -cne 'asInvoker' -or $level.uiAccess -cne 'false') { throw 'Unexpected staged privilege declaration.' }
+        Record "productSidecar=$helper.manifest expectedSHA256=$expected actualSHA256=$generated level=asInvoker uiAccess=false"
+        if (!$ready -or $launcherExit -ne 0) { throw 'Product staging did not produce a ready helper.' }
+    }
 
     if ($launcherExit -eq 74 -and !$ready) {
         if ((Installed '0.4.64') -ne $candidateSHA) { throw 'Unexpected changes to the previous installation.' }
