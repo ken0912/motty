@@ -1,0 +1,54 @@
+name: Motty 2659 standard-user reproduction
+on:
+  push:
+    branches: [qa/motty-2659-standard-user]
+permissions:
+  contents: read
+jobs:
+  standard-user:
+    if: github.event.repository.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fixture
+          persist-credentials: false
+          sparse-checkout: qa/motty-2659
+      - uses: actions/checkout@v4
+        with:
+          repository: t8y2/motty
+          ref: e20d7e229a5e690f7a712f66fafa31e8a4c62e6f
+          path: motty
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vivaui/viva
+          ref: 8d1a895eca6596bd95e785df080add9b14310820
+          path: viva
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: motty/go.mod
+          cache: false
+      - name: Build AMD64 caller of the released Motty update code
+        working-directory: motty
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: 0
+        run: |
+          $src = New-Item -Type Directory 'cmd/motty-2659-probe'
+          Copy-Item ../fixture/qa/motty-2659/launcher.go -Destination $src
+          go build -trimpath -o ../fixture/qa/motty-2659/probe.exe ./cmd/motty-2659-probe
+      - name: Exercise verified releases with a standard user
+        env:
+          QA_RUNNER_ENV: ${{ runner.environment }}
+        run: ./fixture/qa/motty-2659/host.ps1
