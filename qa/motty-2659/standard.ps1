@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][string]$ExpectedSid, [Parameter(Mandatory)][string]$ExpectedUser)
+param([Parameter(Mandatory)][string]$ExpectedSid, [Parameter(Mandatory)][string]$ExpectedUser,
+      [Parameter(Mandatory)][ValidateSet('original','sidecar','sdk')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 $report = Join-Path $PSScriptRoot 'results\report.txt'
 function Record([string]$line) { Add-Content -LiteralPath $report -Value $line -Encoding UTF8 }
@@ -43,6 +44,7 @@ function Check-NewInstall {
 
 $phase = 'validate identity'
 try {
+    Record "mode=$Mode"
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $userSid = $identity.User.Value
     $groups = @($identity.Groups | ForEach-Object Value)
@@ -81,6 +83,34 @@ try {
     Record "installed-exe CreateProcess succeeded; incomplete-job exit=$controlExit"
     if ($controlExit -ne 2) { throw 'Original binary control did not reject the incomplete job as expected.' }
 
+    $phase = "prepare $Mode comparison"
+    $manifest = Join-Path $PSScriptRoot 'asInvoker.manifest'
+    $candidateSHA = $oldSHA
+    if ($Mode -eq 'sidecar') {
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $helper)) | Out-Null
+        Copy-Item -LiteralPath $manifest -Destination "$helper.manifest"
+        Record "sidecar=$helper.manifest sha256=$((Get-FileHash -LiteralPath "$helper.manifest").Hash)"
+    }
+    if ($Mode -eq 'sdk') {
+        # Only this disposable installed copy is changed. Updater.Launch will
+        # copy it from the same install directory, just as in the other cases.
+        $kit = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+        $mt = Get-ChildItem -Path "$kit\*\arm64\mt.exe","$kit\*\x64\mt.exe" -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+        if (!$mt) { throw 'Windows SDK mt.exe unavailable.' }
+        $before = (Get-AuthenticodeSignature -LiteralPath $exe).Status
+        & $mt.FullName -nologo -manifest $manifest "-outputresource:$exe;#1"
+        if ($LASTEXITCODE) { throw "Windows SDK could not embed manifest: $LASTEXITCODE" }
+        $extracted = Join-Path $env:TEMP 'motty-extracted.manifest'
+        & $mt.FullName -nologo "-inputresource:$exe;#1" "-out:$extracted"
+        if ($LASTEXITCODE) { throw 'Could not read back embedded manifest.' }
+        $level = ([xml](Get-Content -LiteralPath $extracted -Raw)).SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+        if (!$level -or $level.level -cne 'asInvoker' -or $level.uiAccess -cne 'false') { throw 'Unexpected embedded manifest.' }
+        $candidateSHA = Installed '0.4.64'
+        if ($candidateSHA -eq $oldSHA) { throw 'SDK stamping did not change the application.' }
+        Record "SDK=$($mt.FullName) embeddedLevel=asInvoker uiAccess=false signatureBefore=$before signatureAfter=$((Get-AuthenticodeSignature -LiteralPath $exe).Status)"
+    }
+
     $phase = 'stage new installer'
     [IO.Directory]::CreateDirectory((Split-Path -Parent $staged)) | Out-Null
     $new = Join-Path $PSScriptRoot (Split-Path -Leaf $staged)
@@ -106,11 +136,11 @@ try {
     $launcherExit = Await-Exit $launcher 20000
     $rest = $launcher.StandardOutput.ReadToEnd().Trim()
     if ($rest) { Record $rest }
-    if ((Get-FileHash -LiteralPath $helper).Hash -ne $oldSHA) { throw 'Staged helper differs from the official installed binary.' }
-    Record "helper=$helper sha256=$oldSHA launcherExit=$launcherExit"
+    if ((Get-FileHash -LiteralPath $helper).Hash -ne $candidateSHA) { throw 'Staged helper differs from the installed binary.' }
+    Record "helper=$helper sha256=$candidateSHA launcherExit=$launcherExit"
 
     if ($launcherExit -eq 74 -and !$ready) {
-        if ((Installed '0.4.64') -ne $oldSHA) { throw 'Unexpected changes to the previous installation.' }
+        if ((Installed '0.4.64') -ne $candidateSHA) { throw 'Unexpected changes to the previous installation.' }
         Record 'RESULT=REPRODUCED_HELPER_740'
         $phase = 'direct installer control after confirmed 740'
         if ((Await-Exit (Direct $staged '/S') 90000) -ne 0) { throw 'Direct new installer failed.' }

@@ -10,7 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        include:
+          - {os: windows-2025, mode: original}
+          - {os: windows-11-arm, mode: original}
+          - {os: windows-11-arm, mode: sidecar}
+          - {os: windows-11-arm, mode: sdk}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -51,4 +55,5 @@ jobs:
       - name: Exercise verified releases with a standard user
         env:
           QA_RUNNER_ENV: ${{ runner.environment }}
+          QA_MODE: ${{ matrix.mode }}
         run: ./fixture/qa/motty-2659/host.ps1

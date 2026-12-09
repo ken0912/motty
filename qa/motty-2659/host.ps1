@@ -13,7 +13,10 @@ $os = Get-CimInstance Win32_OperatingSystem
 } | ConvertTo-Json -Depth 3
 
 $id = [guid]::NewGuid().ToString('N').Substring(0, 10)
-$testName = "motqa$id"
+# Each matrix case gets a fresh VM. Keep the absolute user/helper paths equal.
+$testName = 'motqa2659'
+$mode = $env:QA_MODE
+if ($mode -notin @('original','sidecar','sdk')) { throw "Unknown fixture mode: $mode" }
 $stage = Join-Path $env:ProgramData "motty-2659-$id"
 $folder = New-Item -ItemType Directory -Path $stage
 $account = $null
@@ -33,7 +36,7 @@ try {
     $results = (New-Item -ItemType Directory -Path (Join-Path $stage 'results')).FullName
     & icacls.exe $results /grant:r "*${sid}:(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE) { throw 'Cannot grant access to the result directory.' }
-    foreach ($file in 'probe.exe','standard.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage }
+    foreach ($file in 'probe.exe','standard.ps1','asInvoker.manifest') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage }
 
     $pins = @{
         '0.4.64' = '7d54583c291e3ad39fb9fe4fb2d01c3db38e5a6a7eb1efcc2fccf98237dabed1'
@@ -57,7 +60,7 @@ try {
     # the workflow's environment or wait on the installer's relaunched GUI.
     $credential = [pscredential]::new("$env:COMPUTERNAME\$testName", $secret)
     $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    $childArgs = '-NoLogo -NoProfile -NonInteractive -File "{0}\standard.ps1" -ExpectedSid "{1}" -ExpectedUser "{2}"' -f $stage,$sid,$testName
+    $childArgs = '-NoLogo -NoProfile -NonInteractive -File "{0}\standard.ps1" -ExpectedSid "{1}" -ExpectedUser "{2}" -Mode {3}' -f $stage,$sid,$testName,$mode
     try {
         $child = Start-Process -FilePath $shell -ArgumentList $childArgs -WorkingDirectory $stage -WindowStyle Hidden -Credential $credential -LoadUserProfile -UseNewEnvironment -PassThru
     } catch {
